@@ -470,11 +470,16 @@ const Drive = (() => {
   const needStop=(e,sim)=>(e.rule==='stop'||e.must)&&!sim.stopped||e.rule==='light'&&!sim.isGreen(e)||e.rule==='walk'&&sim.cross<1;
   class Session {
     constructor(course,spot=false,variation=0){
-      const walk=spot==='walk',one=walk?course.events.find(e=>e.rule==='walk'):spot?course.turn:null;
+      const section=course.sections?.[spot];
+      const walk=spot==='walk',one=walk?course.events.find(e=>e.rule==='walk'):spot&&!section?course.turn:null;
       this.course=course;this.spot=one?spot:false;this.variation=variation;
       this.from=one?Math.max(0,one.start-(walk?79:174)):0;
       this.to=one?Math.min(course.total,(one.sidewalk?course.events[1].end:one.end)+(walk?20:116)):course.total;
       this.events=one?.sidewalk?course.events.slice(0,2):one?[one]:course.events;this.walks=[];
+      if(section){
+        this.from=section.from;this.to=section.to;this.spot=spot;
+        this.events=course.events.filter(e=>e.bar>=this.from&&e.end<=this.to);
+      }
       // Set the whole route before its first frame. Keep this on the session:
       // a restart may reuse both the course and its existing 3D signal heads.
       this.greenLights=new Set();
@@ -588,6 +593,13 @@ const Drive = (() => {
         if(this.zone.one&&wrongWay)this.note('oneway','一方通行です。矢印の方向を確認しましょう。');
         else if(best>2.25**2||wrongWay)this.note('recovery','コースから外れました。進行方向と走行ラインを確認しましょう。');
         else if(best>1.28**2)this.note('offset','車の位置が目安からずれています。');
+      }
+      const change=this.course.yogaChange;
+      if(change){
+        if(auto&&this.s>=change.start-3*this.v&&this.s<change.end){
+          this.look(1);this.signal(1);
+        }
+        if(cur.s<change.end&&this.s>=change.end&&this.sig===1)this.signal(0);
       }
       if(this.overLimit)this.note('fast'+this.zone.s,(this.zone.ref?'制限速度':'練習用の設定速度')+'は時速'+this.zone.km+'kmです。速度を落としましょう。');
       if(e){
@@ -703,6 +715,47 @@ const Local = (()=>{
   // Signed offsets from OSM's way, positive to the driver's right.
   // Widths between known lane counts are interpolated, including the tapers.
   const blend=(s,a,b)=>{const t=clamp((s-a)/(b-a),0,1);return t*t*(3-2*t)};
+  // The 5 m elevation grid also samples the buildings' higher frontage
+  // along the climb after Yoga. Use the median grade for all three lanes
+  // so the road surface, parked wheels and lane guidance follow one plane.
+  function yogaGrade(g,L){
+    const a=L.main.sample(L.yoga+50),b=L.main.sample(L.yoga+300);
+    const len=dist(a,b),dx=(b.x-a.x)/len,dz=(b.z-a.z)/len;
+    const sample=s=>g(a.x+dx*s-dz*9,a.z+dz*s+dx*9);
+    const profile=Array.from({length:297},(_,i)=>{
+      const s=i-18;
+      return (sample(s-9)+2*sample(s-4)+3*sample(s)+2*sample(s+4)+sample(s+9))/9;
+    });
+    return (x,z)=>{
+      const y=g(x,z);
+      if(x<a.x-30||x>b.x+30||z>a.z+35||z<b.z-30)return y;
+      const f=(x-a.x)*dx+(z-a.z)*dz,r=(z-a.z)*dx-(x-a.x)*dz;
+      if(f<=-15||f>=275||r<=-12||r>=20)return y;
+      const w=blend(f,-15,22)*(1-blend(f,226,275))*blend(r,-12,-4)*(1-blend(r,11,20));
+      const i=Math.floor(f)+18;
+      const grade=profile[i]+(profile[i+1]-profile[i])*(f-Math.floor(f));
+      return y+(grade-y)*w;
+    };
+  }
+  // A practice scenario, not a live parking survey. Offsets are measured
+  // along the carriageway from Yoga 1-chome. Leave openings at side roads.
+  function curbVehicles(L){
+    const layout=[
+      [47,'van',0xf1f1e9],[55,'wagon',0x425466],[81,'sedan',0x2e3944],[90,'compact',0xb4c6d0],
+      [125,'delivery',0xf7f6ef],[164,'wagon',0x525c64],[173,'van',0xe7e7e2],
+      [184,'compact',0xa7453b],[247,'van',0xb8babc],[277,'sedan',0xe9e8e3],
+      [286,'wagon',0x283f51],[323,'delivery',0xf1f2ef],[374,'compact',0xe5dcc9],
+      [383,'van',0xe9e9ec],[407,'sedan',0x38414a],[462,'van',0xdedede],
+      [471,'wagon',0x35525c],[498,'sedan',0x9a9d9c],[579,'delivery',0xe8edef],
+      [594,'compact',0x3f5261],[610,'van',0xd8dcd9],[654,'sedan',0x45454c],
+      [663,'wagon',0xf3f2ef],[742,'van',0xd3d8dc]
+    ];
+    return layout.map(([offset,type,color],i)=>{
+      const s=L.yoga+offset;
+      const pt=L.main.sample(s,L.shape(s).left+1.4+[0,.08,-.05,.03][i%4]);
+      return {...pt,type,color};
+    });
+  }
   function layout(L,bridge){
     const {town,turn,tama:t,fork,endRamp,service,merge,fudo,exit,slip,narrow,wide,pocket}=L;
     const dual=(half,shift=0,goRight=false,marked=true)=>({
@@ -733,8 +786,14 @@ const Local = (()=>{
         const bias=3.15*blend(x,-12,52)+.95*blend(x,135,202)
           -2.7*blend(x,263,375)+.6*blend(x,540,612);
         const half=3.47+add*1.48+extra*1.5;
-        const dividers=extra>.49?[-3.1,0,3.1]:add<.45?[0]:[-1.55,1.55];
-        return one(bias-half,bias+half,bias-1.56-add*1.54+extra*1.55,dividers.map(r=>r+bias));
+        // Take the middle through lane before the signal and the solid lines.
+        // The fourth lane opens on the left at Yoga and drops after the light.
+        const shift=extra*1.55;
+        const dividers=add<.45?[0]:[shift-1.55,shift+1.55];
+        if(extra>.49)dividers.unshift(-3.1);
+        const change=blend(s,L.changeStart,L.changeEnd);
+        const lane=bias-1.56-add*1.54+3.1*change+shift;
+        return one(bias-half,bias+half,lane,dividers.map(r=>r+bias));
       }
       if(s<t+4||!bridge){
         const taper=isFinite(narrow)?blend(s,narrow-19,narrow+6)*(1-blend(s,wide-6,wide+21)):0;
@@ -934,6 +993,10 @@ const Local = (()=>{
       school4:at(357076584),schoolLight:at(313856287),seta4:at(281382170),setaLight:at(281383310),
       tamagawa:at(207682754),join:at(281382612),yoga4:at(536626832),yoga:at(283012392)
     });
+    if(seta){
+      lines.changeStart=lines.join+63;
+      lines.changeEnd=lines.join+145;
+    }
     lines.approaches=[[610197926,25],[409645903,22],...((bridge||seta)?[]:[[537933410,30],[283012383,30],[281384262,30],[1562460787,30]])]
       .map(([id,length])=>{
         const stop=main.near(...survey[id][0]);
@@ -961,6 +1024,15 @@ const Local = (()=>{
       return [(a.x+2*p.x+b.x)/4,(a.z+2*p.z+b.z)/4];
     }));
     const sAt=id=>c.near(...xy(id).slice(0,2));
+    if(seta){
+      const onCourse=s=>{
+        const p=main.sample(s,offset(s));
+        return c.near(p.x,p.z);
+      };
+      c.yogaChange={start:onCourse(lines.changeStart),end:onCourse(lines.changeEnd)};
+      c.parked=curbVehicles(lines);
+      for(const p of c.parked)p.at=c.near(p.x,p.z);
+    }
     const events=gateEvents(c),zones=base.zones.map(z=>({...z,s:z.s?z.s+events[1].bar-base.events[1].bar:0}));
     const signal=(id,name,kind='straight',walk=false)=>{
       events.push(control(c,id,name,kind,sAt(id),{bridge,walk}));
@@ -1008,8 +1080,14 @@ const Local = (()=>{
       zones.push({s:sAt(283009934),name:'目黒通り',km:50,ref:true},{s:sAt(270495633),name:'目黒通り',km:40,ref:true});
       labels.push([1542,546,'上野毛駅前'],[1923,1144,'第三京浜入口'],[2354,1276,'等々力不動前'],[2460,998,'等々力陸橋']);
     }
+    labels.push([424,482,'セブン‐イレブン'],[468,497,'GOLD']);
     data.labels=labels;
-    return {...c,id:6+i,title:items[i][1],subtitle:items[i][2],local:data,ground:height(data),events,zones,bridge,turn:events.find(e=>e.kind==='uturn'),roads:data.roads,lines};
+    // Short practices reuse the continuous path, lighting and exact
+    // event objects so the traffic sees the same signals as the learner.
+    const station=events.find(e=>e.name==='二子玉川');
+    c.sections={station:{from:station.bar-64,to:station.end+75}};
+    if(seta)c.sections['246']={from:events.find(e=>e.name==='用賀一丁目').end+21,to:c.total};
+    return {...c,id:6+i,title:items[i][1],subtitle:items[i][2],local:data,ground:seta?yogaGrade(height(data),lines):height(data),events,zones,bridge,turn:events.find(e=>e.kind==='uturn'),roads:data.roads,lines};
   }
   return {items,build,path,section,road,height};
 })();
@@ -1085,11 +1163,9 @@ const Traffic=(()=>{
       mapped([461097201,864938996,24895239]);
       add(section(l.tama+14,l.school4-15,3.05),1,12,88);
       add(section(l.schoolLight+50,l.setaLight-3,s=>l.shape(s).left+1.7),1,12,77);
-      // Keep the inner lanes parallel to the lane correction at Yoga.
-      for(const n of [0,1])add(section(l.join+34,m.total,s=>{
-        const a=l.shape(s);
-        return a.right-(n?1.78:4.89);
-      }),1,n?13.3:11.8,n?99:82);
+      // The lead stream moves to the middle with the learner. Keep the
+      // curb lane clear for parked cars and run a single stream on the right.
+      add(section(l.join+34,m.total,s=>l.shape(s).right-1.78),1,13.3,99);
     }
     return lanes;
   }
@@ -1572,7 +1648,8 @@ const Traffic=(()=>{
     sedan:[.87,2.19,1.46,.313,-1.36,1.32],
     wagon:[.89,2.31,1.56,.327,-1.42,1.38],
     compact:[.735,1.69,1.64,.286,-1.09,1.09],
-    van:[.86,2.32,2.06,.332,-1.53,1.47]
+    van:[.86,2.32,2.06,.332,-1.53,1.47],
+    delivery:[.88,2.38,2.11,.34,-1.55,1.48]
   };
   const enamel=Symbol('paint'),stopLamp=Symbol('brake');
   class TrafficBatch extends Batch {
@@ -1618,7 +1695,7 @@ const Traffic=(()=>{
   }
   function trafficShape(type){
     const [w,l,h,r,front,back]=styles[type];
-    const van=type==='van',small=type==='compact',sedan=type==='sedan';
+    const van=type==='van'||type==='delivery',small=type==='compact',sedan=type==='sedan';
     const b=new TrafficBatch();
     function flat(x,y,z,W,H,c,s=1){
       const a=x-W*s/2,d=x+W*s/2,u=y-H/2,v=y+H/2;
@@ -1687,6 +1764,23 @@ const Traffic=(()=>{
       const y=s<0?.41:.471;
       flat(0,y,s*(l+.016),.338,.166,small?0xffdf54:pearl,s);
       for(let k=-1.5;k<=1.5;k++)flat(k*.062,y-.015,s*(l+.019),.028,.055,0x40584f,s);
+    }
+    if(type==='delivery'){
+      // Refrigerated box body, rear doors, stainless latches and side stripe.
+      b.box(0,1.802,.835,1.91,2.04,3.34,0xd2d6d6);
+      b.box(0,2.835,.835,1.94,.065,3.40,0xf1f1ed);
+      b.box(0,.785,.835,1.94,.091,3.40,ink);
+      for(const side of [-1,1]){
+        flat(side*.467,1.814,2.515,.89,1.94,0x9fa8ac);
+        flat(side*.467,1.81,2.524,.855,1.88,0xe4e7e5);
+        b.box(side*.242,1.82,2.546,.049,1.9,.05,0x616970);
+        b.box(side*.352,1.36,2.57,.248,.047,.048,ink);
+        for(const y of [1.06,1.8,2.56])flat(side*.827,y,2.542,.18,.061,0x717a80);
+        flat(side*.654,1.011,2.543,.235,.092,0xd94825);
+        b.box(side*.957,1.224,.84,.015,.175,3.31,0x187d88);
+        b.box(side*.957,1.385,.84,.015,.065,3.31,0x55b5a7);
+        for(let j=0;j<11;j++)b.box(side*.96,1.54+.11*j,.84,.01,.018,3.26,0xb6bdbd);
+      }
     }
     const g=new T.BufferGeometry();
     g.setAttribute('position',new T.Float32BufferAttribute(b.p,3));
@@ -2698,7 +2792,8 @@ const Traffic=(()=>{
     return box;
   }
   function drawBase(course,viewW,viewH,dpr,big,car) {
-    const local=course.local, pts=course.pts;
+    const local=course.local;
+    const pts=course.sections?.[car.spot]?course.pts.filter(p=>p.s>=car.from&&p.s<=car.to):course.pts;
     const follow=local.key==='route' && !big;
     // Keep about 125 metres beyond each edge so moving the car normally just
     // changes the source rectangle passed to drawImage.
@@ -2893,7 +2988,7 @@ const Traffic=(()=>{
     if(course.sample && course.total>0 && arc>25) {
       const n=Math.max(1,Math.ceil(arc/(big?65:46)));
       for(let i=0;i<n;i++) {
-        const s=(i+.5)*course.total/n,q=course.sample(s),p=project(q);
+        const s=pts[0].s+(i+.5)*(pts.at(-1).s-pts[0].s)/n,q=course.sample(s),p=project(q);
         if(p.x<0||p.x>w||p.y<0||p.y>h)continue;
         if(goals.some(r=>dist(r,p)<12)||occupied.some(r=>near(p,r)<8))continue;
         const cue={p,h:q.h,s};
@@ -2903,7 +2998,7 @@ const Traffic=(()=>{
         } else cues.push(cue);
       }
     }
-    return {course,w:viewW,h:viewH,dpr,big,project,layer,cues,fixed,marks,reserved,bleed};
+    return {course,spot:car.spot,w:viewW,h:viewH,dpr,big,project,layer,cues,fixed,marks,reserved,bleed};
   }
   function drawLabel(g,mark) {
     const {x,y,w,h,p,name,priority,pin}=mark;
@@ -2925,7 +3020,7 @@ const Traffic=(()=>{
     const width=Math.round(w*dpr),height=Math.round(h*dpr);
     let m=layers.get(canvas);
     let car=m?.project(s);
-    if(!m || m.course!==s.course || m.w!==w || m.h!==h || m.dpr!==dpr || m.big!==big ||
+    if(!m || m.course!==s.course || m.spot!==s.spot || m.w!==w || m.h!==h || m.dpr!==dpr || m.big!==big ||
         (m.fixed&&(car.x<w/2+2 || car.x>w/2+2*m.bleed-2 || car.y<h/2+2 || car.y>h/2+2*m.bleed-2))) {
       m=drawBase(s.course,w,h,dpr,big,s);
       layers.set(canvas,m);
@@ -3347,6 +3442,393 @@ const Traffic=(()=>{
 })();
 
 ;
+/* サン玉川ビル（玉川3-6-5）. The front follows 多摩堤通り, not the
+   perpendicular side street. The OSM shop point is inside this PLATEAU ring. */
+function addSeven(env,c,hidden){
+  const {root,owned,block,pole,add,tree,finishBatch,lights,lampGeo,mat,plaque,rand}=env;
+  const data=c.local;
+  if(data?.key!=='route'&&data?.key!=='school')return;
+  const found=data.blocks.find(([,ring])=>ring.some(([x,z])=>Math.abs(x-416.6)<.12&&Math.abs(z-483.8)<.12));
+  if(!found)return;
+  const [H,ring]=found;
+  hidden.add(ring);
+  const T=THREE,pi=Math.PI,A=ring[0],B=ring.at(-1),W=Math.hypot(B[0]-A[0],B[1]-A[1]);
+  const h=Math.atan2(B[1]-A[1],B[0]-A[0]);
+  const base=Math.max(c.ground(...A),c.ground(...B))+.19;
+  const offset=(p,angle,x,d)=>Drive.place(p,angle,-d,x);
+  const point=(x,d=0)=>offset({x:A[0],z:A[1]},h,x,d);
+  const box=(x,y,d,w,t,l,color)=>block(point(x,d),h,base+y,w,t,l,color);
+
+  // A single original texture atlas for the cladding, glass and shop signs.
+  const cn=document.createElement('canvas');cn.width=cn.height=1024;
+  const ctx=cn.getContext('2d');
+  const rect=(x,y,w,t,col)=>{ctx.fillStyle=col;ctx.fillRect(x,y,w,t)};
+  const type=(text,x,y,size,col,width=1000,font='Arial,"Yu Gothic",sans-serif')=>{
+    ctx.fillStyle=col;ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.font='900 '+size+'px '+font;ctx.fillText(text,x,y,width);
+  };
+  rect(0,0,1024,1024,'#eeeae1');
+  // Painted brush lettering, on the wood slats above the second storey.
+  function lettering(x,y,w,t,col){
+    ctx.save();ctx.translate(x,y);ctx.scale(w/228,t/107);ctx.fillStyle=col;
+    const stroke=(...p)=>{
+      ctx.beginPath();ctx.moveTo(p[0],p[1]);
+      for(let i=2;i<p.length;i+=2)ctx.lineTo(p[i],p[i+1]);
+      ctx.closePath();ctx.fill();
+    };
+    stroke(37,0,50,4,44,12,27,25,7,33,20,22,32,8);
+    stroke(31,14,69,5,79,9,75,15,54,30,45,32,58,16,34,22);
+    stroke(20,31,33,33,31,69,22,74);
+    stroke(29,31,85,21,93,25,89,37,83,65,75,67,78,32,29,40);
+    stroke(28,46,81,38,80,45,29,54);
+    stroke(47,32,57,32,56,63,48,63);
+    stroke(27,62,83,55,81,64,29,71);
+    stroke(16,76,14,92,7,101,0,95,4,89);
+    stroke(32,75,41,79,48,96,36,98);
+    stroke(55,73,64,75,77,93,65,95);
+    stroke(78,70,91,74,107,91,105,97,97,95);
+    stroke(126,13,139,15,136,85,166,73,151,90,130,105,121,98,125,78);
+    stroke(132,13,193,2,204,7,198,33,188,37,189,14,133,22);
+    stroke(131,34,196,24,196,34,133,43);
+    stroke(121,57,207,41,215,45,211,51,118,66);
+    stroke(154,34,166,32,174,54,186,71,207,87,214,87,220,68,227,99,220,105,204,100,184,86,166,64);
+    ctx.restore();
+  }
+  rect(0,0,1024,201,'#573623');
+  for(let x=0;x<1024;x+=11){
+    rect(x,0,9,201,['#a37144','#ae8048','#b18656','#986d42'][x%4]);
+    rect(x,0,2,201,'#e7bc80');
+  }
+  ctx.save();ctx.shadowColor='#372319';ctx.shadowOffsetY=5;ctx.shadowBlur=5;
+  lettering(300,14,411,171,'#fffdf1');ctx.restore();
+  rect(721,111,33,47,'#b7281d');type('魚',737,134,27,'white');
+
+  // Cross-street reflections over lit shelves, with separate physical mullions.
+  const glass=ctx.createLinearGradient(0,204,0,436);
+  glass.addColorStop(0,'#24424a');glass.addColorStop(.33,'#829396');
+  glass.addColorStop(.60,'#364849');glass.addColorStop(1,'#304147');
+  rect(0,204,896,232,glass);
+  for(let j=0;j<7;j++){
+    rect(j*135+12,220,107,5,'#fffce0');
+    rect(j*135+37,239,81,3,'#eff3d8');
+    for(let i=0;i<4;i++){
+      rect(j*135,317+i*31,128,4,'#abc1bb');
+      for(let n=0;n<14;n++){
+        const t=8+(n*17+j*7+i*3)%13;
+        rect(j*135+n*9,317+i*31-t,7,t,['#ffc395','#eff1dc','#cc6261','#b7d78b','#90bbce'][(n*2+j+i)%5]);
+      }
+    }
+  }
+  rect(0,272,896,156,'#20445466');
+  for(let i=0;i<8;i++){
+    ctx.beginPath();ctx.moveTo(i*127,204);ctx.lineTo(i*127+32,204);
+    ctx.lineTo(i*127-63,436);ctx.lineTo(i*127-95,436);ctx.fillStyle='#c5e2eb2a';ctx.fill();
+  }
+  rect(0,347,260,6,'#ffffff');rect(0,349,260,2,'#009256');
+  for(let i=0;i<5;i++){
+    const x=295+i*116,y=280+(i%2)*5,accent=['#ba3a2f','#23866e','#e27923','#a42f22','#3c768d'][i];
+    rect(x,y,79,101,'#faf4da');rect(x+3,y+3,73,25,accent);
+    type(['新発売','おにぎり','揚げたて','お弁当','カフェ'][i],x+40,y+16,16,'#fff',70);
+    ctx.beginPath();ctx.ellipse(x+39,y+54,29,20,-.2,0,pi*2);
+    ctx.fillStyle=['#deb458','#efe5c4','#cb8435','#b8964c','#654332'][i];ctx.fill();
+    rect(x+10,y+79,58,4,accent);rect(x+15,y+88,47,2,'#91765e');
+  }
+  // White square tiles, red brick piers, pavement and frosted window panes.
+  rect(0,440,704,396,'#c0beb6');
+  for(let i=0;i<704;i+=9)for(let j=440;j<836;j+=9)
+    rect(i,j,8.4,8.5,(i+j)%5?'#e7e5de':'#e1dfd8');
+  rect(710,440,130,270,'#bf9c84');
+  for(let i=0;i<26;i++)for(let j=0;j<5;j++)
+    rect(710+j*27+(i%2)*13,440+i*10.5,25.5,9.2,['#915540','#a96142','#9a5539','#81483b'][(i*7+j)%4]);
+  rect(0,974,440,50,'#947466');
+  for(let i=0;i<41;i++)for(let j=0;j<4;j++)rect(i*11,974+j*13,10.1,12,(i+j)%3?'#b16d50':'#be8063');
+  const frost=ctx.createLinearGradient(450,840,450,980);
+  frost.addColorStop(0,'#61767d');frost.addColorStop(.5,'#a6bcc0');frost.addColorStop(1,'#849697');
+  rect(450,840,250,140,frost);
+  for(let i=450;i<700;i+=4)rect(i,840,1,140,'#fcfdfd40');
+
+  function seven(x,y,size,corp=false){
+    ctx.save();ctx.translate(x,y);ctx.scale(size/180,size/180);
+    rect(0,0,180,180,corp?'white':'#007b51');
+    if(!corp){
+      ctx.fillStyle='#fffefa';ctx.beginPath();ctx.roundRect(16,8,148,163,12);ctx.fill();
+    }
+    ctx.beginPath();ctx.moveTo(41,26);ctx.lineTo(143,26);ctx.lineTo(143,51);
+    ctx.lineTo(105,51);ctx.lineTo(99,56);ctx.lineTo(41,56);ctx.fillStyle='#f7871c';ctx.fill();
+    ctx.beginPath();ctx.moveTo(143,55);ctx.bezierCurveTo(117,74,102,104,102,171);
+    ctx.lineTo(64,171);ctx.bezierCurveTo(64,117,73,81,106,55);ctx.fillStyle='#e02e20';ctx.fill();
+    if(corp){
+      rect(130,89,20,79,'#00865a');ctx.beginPath();ctx.arc(140,72,12,0,pi*2);ctx.fill();
+    }else{
+      rect(28,87,125,29,'white');type('ELEVEN',90,103,31,'#00714c',123);
+    }
+    ctx.restore();
+  }
+  seven(843,440,180);seven(843,625,180,true);
+  rect(843,805,180,211,'white');rect(850,814,166,65,'#b82731');type('ATM',932,848,56,'white');
+  rect(850,884,166,58,'#178951');type('酒',932,915,44,'white');
+  rect(850,947,166,61,'#b92734');type('たばこ',932,978,40,'white',152);
+  rect(710,714,128,302,'#f3deb0');
+  type('魚',774,775,107,'#251912',115,'Yu Mincho,serif');
+  type('民',774,883,107,'#251912',115,'Yu Mincho,serif');
+  type('2F',774,977,61,'#a83920');
+  rect(0,840,440,130,'#fffbeb');lettering(99,851,231,106,'#171516');
+
+  const pos=[],uv=[];
+  function face(a,b,d,e,[x,y,w,t]){
+    for(const [p,u,v] of [[a,0,0],[b,1,0],[d,1,1],[a,0,0],[d,1,1],[e,0,1]]){
+      pos.push(p.x,base+p.y,p.z);uv.push((x+1+u*(w-2))/1024,1-(y+1+v*(t-2))/1024);
+    }
+  }
+  const at=(p,y)=>({...p,y});
+  function wall(a,b,bottom,top,tile){
+    face(at(a,top),at(b,top),at(b,bottom),at(a,bottom),tile);
+  }
+  function panel(x,y,d,w,t,tile,angle=h){
+    const p=point(x,d);
+    wall(offset(p,angle,-w/2,0),offset(p,angle,w/2,0),y-t/2,y+t/2,tile);
+  }
+  const tiles=[0,440,704,396],brick=[710,440,130,270],pane=[450,840,250,140];
+  const corners=ring.map(([x,z])=>({x,z}));
+  const center=point(7,-6);
+  for(let i=0;i<corners.length;i++){
+    const a=corners[i],b=corners[(i+1)%corners.length];
+    face(at(a,H),at(b,H),at(center,H),at(center,H),[1,440,8,8]);
+    // Cut the street-facing ground floor back behind a tiled apron.
+    wall(b,a,i===corners.length-1?3.75:-1.2,H,tiles);
+  }
+  wall(point(0,-1.10),point(W,-1.10),-1.2,3.75,tiles);
+  for(const x of [0,W])wall(point(x),point(x,-1.1),-1.2,3.75,tiles);
+  face(at(point(0,-1.1),0),at(point(W,-1.1),0),at(point(W,.33),0),at(point(0,.33),0),[0,974,440,50]);
+  box(W/2,-.38,-.37,W,.74,1.40,0x804b3c);
+  box(W/2,-.135,.378,W,.12,.158,0xab7056);
+  box(W/2,3.73,-.4,W,.18,1.7,0xe4e2da);
+  box(W/2,H-.05,.025,W+.08,.15,.23,0xb9b7ae);
+
+  // Street-side windows, projecting fascia and the baffle sign above.
+  for(const x of [2.61,7.02,11.43]){
+    box(x,5.03,.055,3.94,1.51,.13,0x474849);
+    panel(x,5.03,.128,3.78,1.36,pane);
+    for(const u of [-.97,0,.97])box(x+u,5.03,.151,.05,1.38,.05,0x6f7374);
+    box(x,4.26,.125,4.03,.08,.28,0xb0aca0);
+  }
+  box(6.68,7.20,.16,11.22,2.17,.36,0x5c3920);
+  panel(6.68,7.20,.35,11.10,2.05,[0,0,1024,200]);
+  for(let j=0;j<7;j++){
+    box(1.64+j*1.68,8.34,.29,.053,.06,.56,0x4a4846);
+    box(1.64+j*1.68,8.28,.53,.23,.13,.12,0x3d3e3b);
+  }
+
+  const metal=0x242d30;
+  panel(5.42,1.45,-1.05,10.16,2.69,[0,204,896,232]);
+  for(let i=0;i<=9;i++)box(.35+i*1.128,1.46,-1,.069,2.77,.095,metal);
+  for(const y of [.15,2.25,2.78])box(5.40,y,-.994,10.23,.079,.109,metal);
+  box(1.99,2.36,-.921,3.05,.21,.16,0x46494a);
+  for(const x of [.21,3.75,10.61,13.85]){
+    box(x,1.48,-.46,.39,2.96,1.12,0x8c4b35);
+    panel(x,1.48,.108,.392,2.96,brick);
+    for(const side of [-1,1])panel(x+side*.199,1.48,-.46,1.11,2.96,brick,h-side*pi/2);
+  }
+  const lit=mat(0xffffff);
+  box(5.4,3.22,-.12,10.81,.8,.87,0xe1e0db);
+  block(point(5.4,.321),h,base+3.22,10.81,.8,.036,0xfffefb,lit);
+  for(const [y,col] of [[3.46,0xf88219],[3.22,0x008356],[2.98,0xd42a28]]){
+    block(point(5.40,.352),h,base+y,10.81,.172,.04,col,lit);
+    block(point(-.022,-.106),h,base+y,.05,.172,.93,col,lit);
+  }
+  box(1.96,3.23,.377,1.06,1.06,.10,0xf6f6ee);
+  panel(1.96,3.23,.435,1,1,[843,440,180,180]);
+
+  // Double-faced pavement lightbox and the neighbouring restaurant entrance.
+  function blade(x,y,d,w,t,tile){
+    box(x,y,d,.21,t,w,0x444948);
+    for(const side of [-1,1])panel(x+side*.112,y,d,w-.045,t-.07,tile,h-side*pi/2);
+  }
+  blade(10.08,1.04,-.10,.90,1.88,[843,625,180,390]);
+  box(10.08,.065,-.1,.4,.13,.91,0x353834);
+  box(12.22,1.4,-.93,2.84,2.78,.25,0x1d2425);
+  for(let i=0;i<11;i++)box(11.12+i*.22,1.35,-.775,.075,2.6,.07,0x624c38);
+  box(12.22,3.19,-.10,2.91,.95,.92,0x322923);
+  panel(12.22,3.19,.37,2.77,.83,[0,840,440,130]);
+  blade(13.63,4.98,.34,.68,2.32,[710,714,128,302]);
+
+  // Narrow windows and rainwater pipes on the lane behind the corner.
+  const sideOrigin=corners[3],angle=Math.atan2(11,-2.1);
+  for(const u of [1.92,5.3,8.66]){
+    const p=offset(sideOrigin,angle,u,.045);
+    block(p,angle,base+5.1,2.04,1.11,.1,0x5d605e);
+    block(offset(p,angle,0,.06),angle,base+5.1,1.89,.99,.05,0x94a4a6);
+    block(offset(p,angle,0,.11),angle,base+5.1,.044,1.03,.05,0x5d605e);
+  }
+  for(const u of [.55,10.55])pole(offset(sideOrigin,angle,u,.055),H+.61,.069,0xaaa79e,base-.72);
+  const map=new T.CanvasTexture(cn);map.colorSpace=T.SRGBColorSpace;map.anisotropy=4;
+  const geometry=new T.BufferGeometry();
+  geometry.setAttribute('position',new T.Float32BufferAttribute(pos,3));
+  geometry.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
+  const material=new T.MeshBasicMaterial({map,side:T.DoubleSide});
+  const building=new T.Mesh(geometry,material);building.name='サン玉川ビル';
+  root.add(building);owned.push(map,geometry,material);
+}
+
+;
+// The five-sided corner of GOLD at Futako-Tamagawa. All panels are drawn
+// locally in metres, with real window mullions and louvers in front of them.
+function addPachinko(env,c,hidden) {
+  const {owned,block,add,mat}=env, T=THREE;
+  const building=c.local.blocks.find(([h,r])=>Math.abs(h-12.5)<.1 &&
+    r.some(([x,z])=>Math.abs(x-466.3)<.1 && Math.abs(z-508.3)<.1));
+  if(!building)return; // Outside the short school exercise.
+  const [H,ring]=building;
+  hidden.add(ring);
+  const elevations=ring.map(([x,z])=>c.ground(x,z));
+  const base=Math.max(...elevations)-.08, bottom=Math.min(...elevations)-.35;
+  const shape=new T.Shape(ring.map(([x,z])=>new T.Vector2(x,-z)));
+  const shell=new T.ExtrudeGeometry(shape,{depth:base+H-bottom,bevelEnabled:false});
+  shell.rotateX(-Math.PI/2);
+  const metal=new T.MeshLambertMaterial({color:0xb5bcc2});
+  add(new T.Mesh(shell,metal),{x:0,z:0},bottom);
+  owned.push(shell,metal);
+  const white=0xf2f2ef, trim=0xb6c0c7, dark=0x313c46;
+  // On each wall, x increases to the viewer's right and depth points outwards.
+  function facade(a,b,side){
+    const dx=b[0]-a[0],dz=b[1]-a[1],w=Math.hypot(dx,dz),h=Math.atan2(dz,dx);
+    const pos=(x,d)=>({x:a[0]+(dx*x-dz*d)/w,z:a[1]+(dz*x+dx*d)/w});
+    const box=(x,y,width,height,depth,color,d=depth/2)=>
+      block(pos(x,d),h,base+y,width,height,depth,color);
+    const canvas=document.createElement('canvas');
+    canvas.width=Math.ceil(w*54);canvas.height=720;
+    const g=canvas.getContext('2d');
+    g.scale(canvas.width/w,canvas.height/H);
+    const rect=(x,y,l,t,color)=>{
+      g.fillStyle=color;g.fillRect(x,H-y-t,l,t);
+    };
+    const gradient=(x1,y1,x2,y2,...colors)=>{
+      const grad=g.createLinearGradient(x1,H-y1,x2,H-y2);
+      colors.forEach((color,i)=>grad.addColorStop(i/(colors.length-1),color));
+      return grad;
+    };
+    function text(words,x,y,l,t,color,font='Arial Black, Arial, sans-serif'){
+      g.save();
+      g.fillStyle=color;g.font='900 100px '+font;
+      const m=g.measureText(words);
+      g.translate(x,H-y);
+      g.scale(l/m.width,t/(m.actualBoundingBoxAscent+m.actualBoundingBoxDescent));
+      g.fillText(words,-m.width/2,(m.actualBoundingBoxAscent-m.actualBoundingBoxDescent)/2);
+      g.restore();
+    }
+    if(side==='west'){
+      // The approach from the school sees the service wall first.
+      rect(0,0,w,H,gradient(0,0,w,6,'#b7bec4','#e4e7e8','#c0c9d0','#f2f2ee'));
+      for(let x=w-.44;x>0;x-=1.62)rect(x,0,.028,H,'#8e9ca5');
+      for(let y=.3;y<H;y+=1.32){
+        rect(0,y,w,.026,'#929fa8');rect(0,y+.03,w,.019,'#fafafa');
+      }
+      rect(0,0,w,.36,'#686f74');
+      const door=w-3.38;
+      rect(door-.68,0,1.36,2.29,'#273341');
+      rect(door-.6,.05,1.2,2.14,'#737e84');
+      rect(door+.38,.91,.055,.36,'#dfe1de');
+      for(let n=0;n<6;n++)rect(door-.4,.28+n*.085,.8,.037,'#394851');
+      box(door,2.4,1.72,.12,.46,trim);
+      for(const [index,line] of ['パチンコ','スロット'].entries()){
+        const x=w-4.5+index*2.1;
+        rect(x-.91,2.73,2.02,8.92,'#616975');
+        rect(x-.99,2.8,1.98,8.94,gradient(x-1,0,x+1,0,'#ac0c21','#ef232b','#c90a24'));
+        rect(x-.91,3.85,1.82,.03,'#ffd479');
+        for(const [i,char] of [...line].entries()){
+          const y=10.53-i*1.84;
+          text(char,x+.038,y-.062,1.76,1.52,'#751419','Meiryo, sans-serif');
+          text(char,x,y,1.76,1.52,'#ffdf83','Meiryo, sans-serif');
+        }
+        text('GOLD',x,3.34,1.81,.55,'#ffffff');
+        for(const y of [2.8,11.74])box(x,y,2.07,.06,.12,trim);
+      }
+    }else{
+      const corner=side==='corner', east=side==='east';
+      const bays=Math.max(3,Math.round(w/1.46)),bw=w/bays;
+      rect(0,0,w,H,'#dce2e3');
+      rect(0,0,w,3.72,gradient(0,0,0,3.72,'#273441','#546975','#172637','#8da4ae'));
+      rect(0,4.01,w,3.7,gradient(0,4,w,7,'#adbdc4','#e3ecea','#a2b7c3','#e3eae9'));
+      rect(0,6.68,w,.97,gradient(0,6.68,0,7.65,'#273341','#62778a'));
+      rect(0,7.99,w,3.56,gradient(0,7.99,0,11.55,'#121a20','#282d32','#111a24'));
+      for(let i=0;i<bays;i++){
+        const x=i*bw;
+        rect(x,4.07,bw,2.5,i%3?'#77879622':'#ffffff25');
+        rect(x+.1,5.84,bw-.2,.065,'#fff9eb');
+        rect(x+.08,1.02,bw-.16,.1,'#a5b4ba');
+        rect(x+.08,2.57,bw-.16,.09,'#27323a');
+        rect(x+.13,2.89,bw-.26,.06,'#ffe4a6');
+        if(i)box(x,3.89,.073,7.63,.102,trim);
+      }
+      for(const y of [3.91,7.82])box(w/2,y,w,.31,.28,white);
+      for(const y of [.14,6.67,11.55])box(w/2,y,w,.107,.145,trim);
+      for(const x of [.12,w-.12])box(x,5.86,.24,11.54,.29,white);
+      if(!corner){
+        const count=east?2:1;
+        for(let i=0;i<count;i++){
+          const x=(i+.5)*w/count,l=w/count*.88;
+          text('GOLD',x+.04,9.66,l,1.96,'#0e1117');
+          text('GOLD',x,9.75,l,1.96,'#ffe9b6');
+        }
+      }
+      const fins=Math.round(w/.39);
+      for(let i=1;i<fins;i++)box(i*w/fins,9.76,.036,3.48,.095,0xe5e9e8,.108);
+      // Continuous white roof fascia with raised dark lettering at the corner.
+      rect(0,11.6,w,.9,'#f3f4ef');
+      if(corner){
+        text('GOLD',w/2+.04,11.99,3.46,.61,'#999e9b');
+        text('GOLD',w/2,12.04,3.46,.61,'#202127');
+      }
+      if(corner||east){
+        const doors=corner?w:4*bw;
+        for(const x of [.26,doors/2,doors-.26])box(x,1.34,.085,2.62,.125,dark,.099);
+        rect(.27,1.08,doors-.54,.07,'#f4eacf');
+        rect(.27,.99,doors-.54,.045,'#cf1e32');
+        // The LED fascia is an original painted texture, with no outside assets.
+        rect(.2,2.58,doors-.4,1.12,gradient(0,2,doors,3,'#291596','#0fb2ff','#434bd0','#a433ef','#181887'));
+        for(let j=0;j<8;j++)rect(.23,2.62+.135*j,doors-.46,.014,'#91deff70');
+        text(corner?'GOLD':'PACHINKO  &  SLOT',doors/2,3.14,doors*.78,corner?.67:.46,'#fffcee');
+        for(const y of [2.55,3.72])box(doors/2,y,doors-.32,.074,.17,dark);
+      }
+    }
+    box(w/2,H-.04,w+.03,.13,.28,white);
+    const map=new T.CanvasTexture(canvas);
+    map.colorSpace=T.SRGBColorSpace;map.anisotropy=4;
+    const material=new T.MeshBasicMaterial({map});
+    const plane=new T.PlaneGeometry(w,H);
+    add(new T.Mesh(plane,material),pos(w/2,.021),base+H/2,h);
+    owned.push(plane,material,map);
+  }
+  const [south,west,back,station,east]=ring;
+  facade(back,west,'west');
+  facade(west,south,'south');
+  facade(south,east,'corner');
+  facade(east,station,'east');
+
+  // Paved frontage sloping down to the side street. Stay below the existing
+  // curb and road surfaces where the two strips of pavement meet.
+  const apron=[],indices=[];
+  const inner=[[461.2,498.17],west,south,east,station];
+  const outer=[[458.6,497.65],[457.2,505.55],[466.1,510.3],[472.9,508.3],[483.4,490.7]];
+  for(let i=1;i<inner.length;i++){
+    const a=inner[i-1],b=inner[i],n=Math.ceil(Math.hypot(b[0]-a[0],b[1]-a[1])/1.5);
+    for(let j=i===1?0:1;j<=n;j++){
+      const v=apron.length/3;
+      for(const edge of [inner,outer]){
+        const [x,z]=edge[i-1].map((k,m)=>k+(edge[i][m]-k)*j/n);
+        apron.push(x,c.ground(x,z)+.042,z);
+      }
+      if(v)indices.push(v-2,v-1,v,v,v-1,v+1);
+    }
+  }
+  const pavement=new T.BufferGeometry();
+  pavement.setAttribute('position',new T.Float32BufferAttribute(apron,3));
+  pavement.setIndex(indices);
+  add(new T.Mesh(pavement,mat(0xb8b8af)),{x:0,z:0});
+  owned.push(pavement);
+}
+
+;
 /* Geometry for the surveyed street corridors. Ground follows the DEM,
    except for elevated decks, where the vertical separation is estimated. */
 function makeStreets(env,c){
@@ -3355,8 +3837,18 @@ function makeStreets(env,c){
  const route=k==='route',school=k==='school'||route,tama=k==='tama'||route,south=k==='south'||(route&&c.bridge),north=k==='north';
  const height=p=>g(p.x,p.z),at=(x,z)=>({x,z}), move=(p,f,r=0)=>place(p,p.h,f,r);
  const cafe=c.id===10;
- // Replace only the measured footprint of the two-storey coffee shop.
- const buildings=cafe?{...d,blocks:d.blocks.filter(([,ring])=>!ring.some(([x,z])=>Math.abs(x-3453.9)<.2&&Math.abs(z+690.9)<.2))}:d;
+ // Match replaced buildings by footprint, independently of the order of
+ // PLATEAU data in the different routes. The original map stays intact.
+ const hidden=new Set();
+ if(cafe)for(const [,ring] of d.blocks){
+   if(ring.some(([x,z])=>Math.abs(x-3453.9)<.2&&Math.abs(z+690.9)<.2))hidden.add(ring);
+ }
+ if(route){
+   addSeven(env,c,hidden);
+   addPachinko(env,c,hidden);
+   finishBatch();
+ }
+ const buildings=hidden.size?{...d,blocks:d.blocks.filter(([,ring])=>!hidden.has(ring))}:d;
  const fac=makeFacades(buildings,g);root.add(fac);owned.push({dispose:()=>fac.userData.dispose()});
  const land=0x929c82,pav=0xb8b8af,edge=0xebe7da,road=0x575b60,yellow=0xe39532;
  // The two carriageways of the Shibuya Line sit on a common row of
@@ -3677,7 +4169,16 @@ function makeStreets(env,c){
         }
         const fixed=L.seta&&(s>L.schoolLight-80&&s<L.schoolLight-23||s>L.setaLight-111&&s<L.setaLight-6||s>L.yoga-72&&s<L.yoga-18);
         const solid=fixed||band.median!==null||s>L.fudo-50&&s<L.fudo||s>L.slip-31&&s<L.endRamp||s>L.station-40&&s<L.station;
-        if(solid||s%9.6<4.8)band.dividers.forEach((r,i)=>strip(m,s,end,u=>shape(u).dividers[i]??r,.136,fixed||s>L.fudo-50&&s<L.fudo?yellow:edge));
+        if(solid||s%9.6<4.8)band.dividers.forEach((r,i)=>{
+          const line=u=>{
+            const next=shape(u).dividers;
+            if(next.length===band.dividers.length)return next[i];
+            // A pocket may open on the left, shifting every divider index.
+            const nearest=next.reduce((best,v)=>Math.abs(v-r)<Math.abs(best-r)?v:best,next[0]??r);
+            return Math.abs(nearest-r)<.5?nearest:r;
+          };
+          strip(m,s,end,line,.136,fixed||s>L.fudo-50&&s<L.fudo?yellow:edge);
+        });
       }
     }
     if(route){
@@ -3687,6 +4188,13 @@ function makeStreets(env,c){
       }
       if(L.seta){
         makeExpressway(m,right,left);
+        for(const p of c.parked){
+          const car=add(makeTrafficVehicle(p.type,p.color),p,height(p)+.133,p.h);
+          car.rotation.order='YXZ';
+          car.rotation.x=Math.atan2(height(move(p,1.8))-height(move(p,-1.8)),3.6);
+          car.userData.parked=true;
+          paint(p,p.h,p.type==='delivery'?2.08:1.92,p.type==='compact'?3.48:4.87,0x33383d,.119);
+        }
         // Four-lane approaches to Seta School and the Route 246 turn.
         for(const [center,meters] of [[L.schoolLight,[51,69]],[L.setaLight,[24,52,86]]]){
           for(const ds of meters)for(const [n,dir] of ['left','straight','straight',true].entries()){
@@ -3911,6 +4419,11 @@ function makeStreets(env,c){
         plaque(move(q,-.19),q.h,height(q)+5.71,4.1,1.11,'おかげ庵','#344532','#ffffed');
         plaque(move(q,-.19),q.h,height(q)+4.47,1.53,.95,'P →','#115193');
       }
+      // Paved shop frontages and overhead power lines as the station
+      // approaches. Keep the storefronts on the left side of the route.
+      ribbon(m,L.town-142,L.town-2,s=>left(s)-5.2,s=>left(s)-.1,0xaaa99e,.053,1.25);
+      wire(m,L.town-120,L.town-22,s=>left(s)-.75);
+      barrier(m,L.town-149,L.town-44,s=>right(s)+.27,0xdfe2df,.75,3.5);
       wire(m,L.turn+18,L.tama-233,s=>left(s)-.78);
       for(let s=L.town+107;s<L.turn-25;s+=12){
         const q=m.sample(s,-5.38);
@@ -4036,7 +4549,7 @@ function makeStreets(env,c){
 ;
 const localCredits = `
 <p>コヤマドライビングスクール二子玉川校周辺での自主練習用です。公式の卒業検定コースは未確認です。</p>
-<p>実際の道路をもとにした練習は、駒沢公園・等々力陸橋・国道246号方面の3ルートと、地点別の4か所です。別に、道路の形や距離を簡略化した架空の6コースがあります。</p>
+<p>実際の道路をもとにした練習は、駒沢公園・等々力陸橋・国道246号方面の3ルートと、地点別の6か所です。別に、道路の形や距離を簡略化した架空の6コースがあります。</p>
 <p>所内の外周から左折して出口へ進みます。出口の歩道を抜けてから停止線までの約10mは、教習時の記憶に基づく推定です。歩道の直前と「止まれ」は別々に確認します。</p>
 <div class="review"><b>等々力陸橋の本線は転回禁止です。</b><br>練習では側道に入り、橋の下で右折を2回行う想定です。側道の速度と走り方は仮設定です。実車では現地の標識・信号と指導員の指示に従ってください。運転中は使用しないでください。</div>
 <h3>通し走行の再現範囲</h3>
@@ -4044,6 +4557,8 @@ const localCredits = `
 <p><b>信号と横断歩道</b>　信号交差点の位置、停止線、横断歩道の公開座標を道路に合わせて補正しました。信号機の支柱、灯器や標識の設置位置、矢印信号と点灯時間は現地と異なります。赤と青の配分は練習用です。およそ3分の2は青で通過でき、「最初から」で赤になる場所が変わります。</p>
 <p><b>速度</b>　多摩堤通りは40、まむし坂は30、多摩美大前から駒沢方面は40、環八と国道246号の本線は60、目黒通りは50、等々力不動前を通過した先は40km/hに設定しました。校内の20、環八・陸橋の側道の30、瀬田から国道246号本線に合流するまでの側道の50は現地の規制を確認できていないため「仮設定」と表示します。切替位置は概算です。警告と採点には、練習用に10km/hの許容幅を設けています。たとえば40km/hの区間では、50km/hを超えたときに警告します。この設定は実際の制限速度には適用されません。</p>
 <p>距離・勾配・建物の外観は概略です。歩行者と周囲の車の動きは練習用の想定です。車同士の衝突判定はありません。</p>
+<p>二子玉川交差点手前の<a href="https://www.google.com/maps/@?api=1&amp;map_action=pano&amp;viewpoint=35.6123632,139.6259611&amp;heading=5&amp;pitch=10&amp;fov=95" target="_blank" rel="noopener">セブン‐イレブン二子玉川駅前店と魚民</a>、角の<a href="https://www.google.com/maps/@?api=1&amp;map_action=pano&amp;viewpoint=35.6121086,139.6267686&amp;heading=318&amp;pitch=13&amp;fov=80" target="_blank" rel="noopener">ゴールド二子玉川店</a>は、道路から見える外観を簡略化して作成しました。</p>
+<p>Cは用賀一丁目の手前で中央車線へ移り、高架下で左側の駐車車両を避ける練習です。駐車台数と位置は練習用の想定です。S5は二子玉川駅前、S6は用賀一丁目の先の中央車線から始まります。</p>
 <p>Aの目印は<a href="https://www.komeda.co.jp/shop/detail.html?id=964" target="_blank" rel="noopener">コメダ珈琲店 駒沢公園店</a>です。店舗や看板の外観は簡略化しています。Cは多摩美大前で左折し、<a href="https://www.keishicho.metro.tokyo.lg.jp/about_mpd/jokyo_tokei/tokei_jokyo/ryo.files/02_kousatenkubu.pdf#page=157" target="_blank" rel="noopener">瀬田交差点</a>で国道246号の渋谷方面へ右折する想定です。検定での進行方向は未確認です。</p>
 <h3>地図で見る</h3>
 <p><a href="https://www.openstreetmap.org/#map=18/35.61680/139.62130" target="_blank" rel="noopener">二子玉川校北側</a>　<a href="https://www.openstreetmap.org/#map=18/35.61488/139.63687" target="_blank" rel="noopener">多摩美大前</a>　<a href="https://www.openstreetmap.org/#map=18/35.60817/139.64896" target="_blank" rel="noopener">等々力陸橋</a></p>
@@ -4548,6 +5063,10 @@ function makeWorld(canvas) {
   const routeNames=routes.map(item=>item.mark).join('・');
   const routeNote='Cは環八通りから瀬田交差点で右折し、国道246号を渋谷方面へ進む仮コースです。実際の検定での経由地や方向は未確認です。';
   let returnRoute=routes[0].id;
+  const sectionsByKey=new Map([
+    ['station',{mark:'S5',route:'A',name:'二子玉川駅前',from:'二子玉川交差点手前',desc:'セブン‐イレブン → GOLDの角 → 二子玉川駅の高架下',tag:'約180 m'}],
+    ['246',{mark:'S6',route:'C',name:'国道246号の高架下',from:'用賀一丁目の先',desc:'中央車線からスタート → 駐車車両の横を通って桜新町方面へ',tag:'約710 m'}]
+  ]);
   const modesInfo={assist:'ハンドルは自動です。アクセルとブレーキ、左右確認、合図を練習します。',manual:'矢印キーの左右か、ハンドルをドラッグして自分で操舵します。',demo:'確認・合図・停止のタイミングを見学します。再生速度を変えられます。'};
   const arrows={left:'M38 45V24Q38 13 27 13H9M19 4 8 13 19 23',right:'M13 45V24Q13 13 24 13H43 M33 4 44 13 33 23',uturn:'M10 44V23A15 15 0 0 1 40 23V39 M30 30 40 41 50 30',straight:'M26 46V6M12 20 26 6 40 20'};
   let world,run,course,selection='all',view='rear',mode='assist',look=0,lookTime=0,variation=0,dirty=true,lastMap=-100,previous,keys={},wheel=0;
@@ -4598,7 +5117,7 @@ function makeWorld(canvas) {
   }
   function settings(){
     pause();
-    text('routeInfo',$('id').textContent+'　'+course.title);
+    text('routeInfo',$('id').textContent+'　'+$('courseName').textContent);
     // Move the actual controls: selection, keyboard bindings and values stay
     // identical in the compact menu and the normal sidebar.
     $('settings').appendChild($('section'));
@@ -4619,6 +5138,11 @@ function makeWorld(canvas) {
     if(part==='u'&&localItem(id))id=localItem(id).key==='north'?id:spotId('south');
     if(part==='walk'&&localItem(id))id=spotId('school');
     if(part==='u'&&!localItem(id)&&!Drive.courses[id][3])id=Drive.courses.findIndex(c=>c[3]);
+    const partInfo=sectionsByKey.get(part);
+    if(partInfo){
+      id=routeByMark[partInfo.route].id;
+      if(selection!==part)view='driver';
+    }
     const item=localItem(id),through=item?.key==='route';
     if(item&&part==='all'){
       returnRoute=through?id:(['north','south'].includes(item.key)?routeByMark.B.id:routeByMark.A.id);
@@ -4633,6 +5157,11 @@ function makeWorld(canvas) {
     text('disclaimer',course.local?(item.mark==='C'?routeNote:'公開地図と標高をもとにした練習例です。公式の検定経路は未確認です。')+'標識の位置・車線や信号は一部仮設定です。':'従来の模式コースです。実際の道路に沿って走るには「ルート選択」から'+routeNames+'のいずれかを選んでください。');
     text('team',team?(team.index+1)+'人目 / 3人':'3人で練習');
     text('from',part==='walk'?'信号なし・横断歩道':part==='u'?'目黒通り → 陸橋側道':item&&!through?course.title:'コヤマ二子玉川校');
+    if(partInfo){
+      text('courseName',partInfo.name);text('id',partInfo.mark);text('from',partInfo.from);
+      text('kicker','地点別練習　/　コース '+partInfo.route);
+      text('disclaimer','公開地図を使った練習区間です。建物や看板は簡略化し、駐車車両の位置と台数は練習用に設定しています。');
+    }
     lastMap=-100;dirty=true;hud();
   }
   function start(){
@@ -4651,17 +5180,21 @@ function makeWorld(canvas) {
   function pick(){
     const row=(id,mark,name,desc,tag)=>'<button class="pick '+(id===course.id?'sel':'')+'" data-pick="'+id+'"><em>'+mark+'</em><span>'+name+'<small>'+desc+'</small></span><i>'+tag+'　›</i></button>';
     const local=({id,mark,name,desc,tag})=>row(id,mark,name,desc,tag);
-    popup('ルートを選ぶ','<h3>二子玉川校から通しで走る</h3><p class="muted">多摩美大前でAは直進、Bは右折'+(routeByMark.C?'、Cは左折します。'+routeNote:'します。')+'</p>'+routes.map(local).join('')+'<h3>地点を選んで練習する</h3>'+spots.map(local).join('')+'<details><summary>旧版の模式コース '+Drive.courses.length+'本（距離と道順を簡略化）</summary>'+Drive.courses.map(([n,d,t],i)=>row(i,String(i+1).padStart(2,'0'),n,d,t)).join('')+'</details>');
+    const quick=[...sectionsByKey].map(([key,v])=>'<button class="pick '+(selection===key?'sel':'')+'" data-quick="'+key+'"><em>'+v.mark+'</em><span>'+v.name+'<small>'+v.desc+'</small></span><i>'+v.tag+'　›</i></button>').join('');
+    popup('ルートを選ぶ','<h3>二子玉川校から通しで走る</h3><p class="muted">多摩美大前でAは直進、Bは右折'+(routeByMark.C?'、Cは左折します。'+routeNote:'します。')+'</p>'+routes.map(local).join('')+'<h3>地点を選んで練習する</h3>'+spots.map(local).join('')+quick+'<details><summary>旧版の模式コース '+Drive.courses.length+'本（距離と道順を簡略化）</summary>'+Drive.courses.map(([n,d,t],i)=>row(i,String(i+1).padStart(2,'0'),n,d,t)).join('')+'</details>');
+    document.querySelectorAll('[data-quick]').forEach(b=>b.onclick=()=>{team=null;load(course.id,b.dataset.quick)});
     document.querySelectorAll('[data-pick]').forEach(b=>b.onclick=()=>{team=null;load(+b.dataset.pick,'all')});
   }
   function showMap(){
     const item=localItem(course.id);
-    const origin=item&&item.key!=='route'?course.title:'二子玉川校';
-    popup('コース '+$('id').textContent+'　'+course.title,(item?.mark==='C'?'<p class="muted">'+routeNote+'</p>':'')+'<canvas id="bigmap"></canvas><h3>通過順</h3><div class="points">'+[origin,...course.events.map(e=>e.name+'・'+titleFor(e)),...(course.local?[]:['二子玉川校 到着'])].map(v=>'<span>'+v+'</span>').join(' › ')+'</div><p class="muted">'+(course.local?'道路線形は © OpenStreetMap contributors。建物は国土交通省 PLATEAU を加工。練習用の経路です。':'交差点と操作の関係を示す模式図です。')+'</p>');
+    const partInfo=sectionsByKey.get(selection);
+    const origin=partInfo?partInfo.from:item&&item.key!=='route'?course.title:'二子玉川校';
+    popup('コース '+$('id').textContent+'　'+$('courseName').textContent,(item?.mark==='C'&&!partInfo?'<p class="muted">'+routeNote+'</p>':'')+'<canvas id="bigmap"></canvas><h3>通過順</h3><div class="points">'+[origin,...(partInfo?run.events:course.events).map(e=>e.name+'・'+titleFor(e)),...(course.local?[]:['二子玉川校 到着'])].map(v=>'<span>'+v+'</span>').join(' › ')+'</div><p class="muted">'+(course.local?'道路線形は © OpenStreetMap contributors。建物は国土交通省 PLATEAU を加工。練習用の経路です。':'交差点と操作の関係を示す模式図です。')+'</p>');
     drawMap($('bigmap'),run,true);
     if(course.local){
       if(item.key==='route'){
-        const strip=course.zones.map(z=>'<span>'+z.name+'　'+z.km+' km/h'+(z.ref?'':'（仮設定）')+'</span>').join(' › ');
+        const zones=partInfo?course.zones.filter((z,i,list)=>z.s<run.to&&(list[i+1]?.s??Infinity)>run.from):course.zones;
+        const strip=zones.map(z=>'<span>'+z.name+'　'+z.km+' km/h'+(z.ref?'':'（仮設定）')+'</span>').join(' › ');
         $('bigmap').insertAdjacentHTML('afterend','<h3>区間ごとの設定速度</h3><div class="points">'+strip+'</div><p class="muted">資料から規制を確認できない区間は仮設定です。標識や速度の切替位置は目安です。</p>');
       }
       const [lat,lon]=course.local.origin;
@@ -4709,6 +5242,19 @@ function makeWorld(canvas) {
     }
     if(s.course.local){
       if(!e)return ['区間の終点まで進みましょう。','周囲の安全を確認しながら進みます。残り '+meters(Math.max(0,s.to-s.s))];
+      const change=s.course.yogaChange;
+      if(change&&s.s>=change.start-64&&s.s<change.end){
+        if(s.s<change.start)return ['この先、中央車線へ。','左車線の駐車車両に備え、右後方の確認と右合図を。'];
+        return ['右へ一車線、中央車線へ。','右後方をもう一度確認。移り終えたら合図を戻します。'];
+      }
+      if(change&&d>48&&s.s>=change.end&&s.s<change.end+32)
+        return ['中央車線を進みます。','この先の高架下は左車線に駐車車両があります。'];
+      if(change&&s.s>=s.course.parked[0].at-48&&d>52){
+        const parked=s.course.parked.find(p=>p.at>s.s-4);
+        if(parked&&parked.at-s.s<42)return ['中央車線を直進。左に駐車車両があります。','ドアの開閉や車の陰から出てくる人に注意しましょう。'];
+      }
+      if(e.name==='二子玉川'&&d>42&&d<120)
+        return ['二子玉川交差点を直進。','左手にセブン‐イレブン、その先の角にGOLDがあります。'];
       if(e.sidewalk){
         if(s.stopped&&s.cross<1)return ['歩道を横切る前に待ちましょう。','歩行者が通り過ぎ、左右の安全を確認できたら発進します。'];
         if(s.stopped)return ['歩道をゆっくり横切ります。','歩道を抜けたら右合図。約10m先に「止まれ」があります。'];
@@ -4928,7 +5474,9 @@ function makeWorld(canvas) {
     requestAnimationFrame(tick);
   }
   try{
-    world=makeWorld($('camera'));load(routes[0].id);
+    world=makeWorld($('camera'));
+    const focus=new URLSearchParams(window.location?.search).get('start');
+    load(routes[0].id,sectionsByKey.has(focus)?focus:'all');
     $('loading').hidden=true;requestAnimationFrame(tick);
   }catch(error){
     text('loading','3D画面を開けませんでした。SafariやChromeなど、WebGLに対応したブラウザで開き直してください。');
