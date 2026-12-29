@@ -1080,12 +1080,13 @@ const Local = (()=>{
       zones.push({s:sAt(283009934),name:'目黒通り',km:50,ref:true},{s:sAt(270495633),name:'目黒通り',km:40,ref:true});
       labels.push([1542,546,'上野毛駅前'],[1923,1144,'第三京浜入口'],[2354,1276,'等々力不動前'],[2460,998,'等々力陸橋']);
     }
-    labels.push([424,482,'セブン‐イレブン'],[468,497,'GOLD']);
+    labels.push([356,444,'まいばすけっと'],[424,482,'セブン‐イレブン'],[468,497,'GOLD']);
     data.labels=labels;
     // Short practices reuse the continuous path, lighting and exact
     // event objects so the traffic sees the same signals as the learner.
     const station=events.find(e=>e.name==='二子玉川');
-    c.sections={station:{from:station.bar-64,to:station.end+75}};
+    // Begin alongside the western corner of ベルフラット玉川, before the entrance.
+    c.sections={station:{from:c.near(352.4,449.7)+.5,to:station.end+75}};
     if(seta)c.sections['246']={from:events.find(e=>e.name==='用賀一丁目').end+21,to:c.total};
     return {...c,id:6+i,title:items[i][1],subtitle:items[i][2],local:data,ground:seta?yogaGrade(height(data),lines):height(data),events,zones,bridge,turn:events.find(e=>e.kind==='uturn'),roads:data.roads,lines};
   }
@@ -3442,6 +3443,351 @@ const Traffic=(()=>{
 })();
 
 ;
+// ベルフラット玉川. The shop and the front terrace wrap around two
+// rounded corners. Use the same surveyed footprint on all three routes.
+function addBasket(env,c,hidden){
+  const {root,owned,block,pole}=env,T=THREE;
+  const found=c.local.blocks.find(([h,r])=>Math.abs(h-15.9)<.1&&
+    r.some(([x,z])=>Math.abs(x-362.4)<.12&&Math.abs(z-454.1)<.12));
+  if(!found)return;
+  const [H,ring]=found;
+  hidden.add(ring);
+  const [x0,z0]=ring[2],h=Math.atan2(ring[1][1]-z0,ring[1][0]-x0);
+  const base=c.ground(x0,z0)+.19,pi=Math.PI;
+  const p=(x,d=0)=>Drive.place({x:x0,z:z0},h,-d,x);
+  const box=(x,y,d,w,t,l,color,angle=h)=>block(p(x,d),angle,base+y,w,t,l,color);
+  const red=0xbc2526,metal=0xbfc1b8,ink=0x414648;
+
+  // Original shop artwork and surface finishes share one texture and mesh.
+  const canvas=document.createElement('canvas');canvas.width=canvas.height=1024;
+  const g=canvas.getContext('2d');
+  const fill=(x,y,w,t,col)=>{g.fillStyle=col;g.fillRect(x,y,w,t)};
+  const text=(str,x,y,size,w,col,font='"Yu Gothic",Meiryo,sans-serif',stroke=0)=>{
+    g.fillStyle=col;g.textAlign='center';g.textBaseline='middle';
+    g.font='900 '+size+'px '+font;
+    if(stroke){g.lineJoin='round';g.lineWidth=stroke;g.strokeStyle=col;g.strokeText(str,x,y,w)}
+    g.fillText(str,x,y,w);
+  };
+  const grad=(x,y,w,t,...colors)=>{
+    const f=g.createLinearGradient(x,y,x+w,y+t);
+    colors.forEach((col,i)=>f.addColorStop(i/(colors.length-1),col));return f;
+  };
+  const oval=(x,y,w,t,r,col)=>{
+    g.fillStyle=col;g.beginPath();g.ellipse(x,y,w,t,r,0,2*pi);g.fill();
+  };
+  fill(0,0,1024,1024,'#f3f1e3');
+  const name='まいばすけっと',white='#fffdf4';
+  // Dark return on the raised lettering and the two stripes over the awning.
+  for(const [dy,col] of [[10,'#3f5b50'],[5,'#8f202b'],[0,'#d92838']])
+    text(name,383,64+dy,104,733,col,undefined,4);
+  fill(55,132,655,10,'#098362');fill(55,147,655,5,'#cf3134');
+  fill(769,0,255,155,'#ad1460');
+  g.save();g.translate(897,79);g.transform(1,0,-.12,1,0,0);
+  text('AEON',0,0,85,222,white,'Arial');
+  g.strokeStyle='#f2b8d6';g.lineWidth=6;g.beginPath();
+  g.ellipse(-54,1,65,29,-.85,1.3,5.56);g.stroke();g.restore();
+  const fascia=[0,0,767,157],aeon=[770,1,253,153];
+
+  // Brick courses alternate with upright border tiles at each opening.
+  fill(0,161,380,640,'#a59589');
+  for(let j=0;j<80;j++){
+    const upright=[1,2,12,13,32,33,47,48,76,77].includes(j);
+    const step=upright?10:20;
+    for(let x=0;x<380;x+=step){
+      const tone=['#d6bca8','#d0b7a4','#dbc3b1','#cfb3a1','#d4bba7'][(x/step+3*j)%5];
+      fill(x,161+8*j,step-1,7,tone);
+      fill(x,161+8*j,step-1,1,'#ebd8c6');
+    }
+  }
+  const tile=[0,161,380,640];
+  fill(0,810,380,214,'#846f60');
+  for(let j=0;j<16;j++)for(let x=0;x<380;x+=14)
+    fill(x,810+j*14,13,13,['#b99983','#b5957b','#c1a38d'][(x/14+j)%3]);
+  const apron=[0,810,380,160];
+  fill(0,973,380,51,grad(0,973,0,50,'#095244','#13876c','#136a58','#0a5049'));
+  const fabric=[0,973,380,51];
+
+  // Sliding doors with reflections, the lights inside and rows of groceries.
+  fill(384,161,426,320,grad(384,161,50,320,'#172325','#505858','#162124','#47535a'));
+  for(let i=0;i<5;i++){
+    fill(390+i*84,184,59,5,'#fffacd');
+    fill(392+i*84,200,44,3,'#e8ebcc');
+  }
+  const goods=['#e7c151','#c45326','#f9eece','#78974b','#922119','#f2c991'];
+  for(const x0 of [386,675])for(let i=0;i<5;i++){
+    for(let j=0;j<17;j++){
+      const x=x0+j*8,y=252+i*38;
+      fill(x,y+(i+j)%4*3,6,24-(i+j)%4*3,goods[(i*j+j+5*i)%6]);
+      fill(x,y+11,6,6,'#efddba');
+    }
+    fill(x0,277+i*38,133,6,'#cbc7ae');
+  }
+  fill(384,161,426,320,grad(384,161,230,80,'#22353980','#7896aa50','#10273799'));
+  fill(384,161,426,182,grad(384,161,0,182,'#0c202ae0','#16263544','#18233000'));
+  fill(386,329,422,4,'#cd292c');
+  for(const x of [415,667]){
+    fill(x,271,73,87,'#f8f2e4');fill(x+3,273,67,29,'#d42527');
+    text('お買得',x+36,288,17,62,white);
+    text('新鮮野菜',x+36,318,14,64,'#197054');
+    for(let k=0;k<3;k++)oval(x+16+20*k,341,10,9,0,['#f39612','#97ae20','#cf3030'][k]);
+  }
+  text('営業時間',614,297,13,68,white);text('8:00 – 24:00',614,316,13,80,white);
+  text('自動ドア',753,320,13,46,white);
+  const doors=[385,161,425,319];
+
+  // Produce print in the red-framed display windows.
+  g.save();g.beginPath();g.rect(815,161,209,319);g.clip();
+  fill(815,161,209,319,'#384429');
+  for(let i=0;i<42;i++){
+    const x=815+i*61%210,y=170+i*85%308;
+    oval(x,y,55,21,i*.8,grad(x-22,y,49,8,'#295e1c','#93b63f','#d7db61'));
+  }
+  for(const [x,y,r,col] of [[953,219,60,'#d01f10'],[862,251,45,'#ee5e16'],[1008,365,60,'#911c47'],[884,430,63,'#df2110'],[970,461,44,'#f59a17']]){
+    const f=g.createRadialGradient(x-r*.34,y-r*.55,1,x,y,r);
+    f.addColorStop(0,'#ffdfa7');f.addColorStop(.36,col);f.addColorStop(.77,col);f.addColorStop(1,'#731717');
+    oval(x,y,r,r*.93,0,f);
+    for(let i=0;i<5;i++)oval(x,y-r*.6,r*.46,r*.079,i*.66,'#345926');
+  }
+  for(let j=0;j<3;j++){
+    const x=913+j*24,y=335-j*12;
+    oval(x,y,98,17,-.68,grad(x,y-24,10,43,'#13481d','#79ab36','#17391b'));
+  }
+  fill(815,161,209,319,grad(815,161,42,319,'#20332965','#e2e6ca1c','#40301a42'));
+  g.restore();
+  const produce=[816,162,207,317];
+  fill(385,650,428,151,grad(385,650,48,151,'#152638','#536883','#5a7088','#263847'));
+  for(let x=385;x<813;x+=29)fill(x,754-x%46,28,55+x%46,'#17273955');
+  fill(385,795,429,6,'#dcccb7');
+  const windowTile=[385,650,427,150];
+  fill(385,489,149,150,'#484842');
+  for(let j=0;j<40;j++)fill(385,489+j*3.8,149,1.8,'#c2bbb1');
+  for(let i=0;i<7;i++)fill(386+i*24,489,3,150,'#ddd9ce');
+  const grille=[385,489,149,150];
+  fill(542,486,277,150,'#342e2b');
+  text('55JET  ai',680,539,52,238,white,'Georgia');
+  text('HAPPY  HAIR  MAKE',680,594,20,224,'#e8dcc5','Arial');
+  const salon=[543,487,275,148];
+  fill(826,490,198,534,'#596369');
+  for(let j=0;j<10;j++){
+    const y=501+j*52;
+    fill(830,y,190,40,'#e0e0d8');
+    if(j===8)text(name,926,y+22,24,179,'#c92a34');
+    else if(j===0)text('ベルフラット玉川',926,y+21,19,181,'#414648');
+    else if(j===6)text('55JET  HAIR MAKE',926,y+21,18,175,'#232929');
+    else{
+      text((5-Math.floor(j/2))+'F',851,y+22,16,34,'#353f49');
+      for(let k=0;k<11;k++)fill(884+k*10,y+16,7,10,'#7d8483');
+    }
+  }
+  const directory=[826,491,198,531];
+  fill(386,812,427,212,'#244767');
+  for(let j=0;j<41;j++)fill(386,812+j*5,427,2,'#173455');
+  text('オートマチックミッション',600,848,20,365,'#d2d7da');
+  text('DEL AUTO',600,915,58,360,'#e4e9ec','Arial');
+  text('デル・オート',600,980,24,310,'#c9d6da');
+  const shutter=[386,812,426,211];
+
+  const pos=[],uv=[];
+  const at=(p,y)=>({...p,y});
+  function face(a,b,d,e,[x,y,w,t]){
+    for(const [q,u,v] of [[a,0,0],[b,1,0],[d,1,1],[a,0,0],[d,1,1],[e,0,1]]){
+      pos.push(q.x,base+q.y,q.z);
+      uv.push((x+1+u*(w-2))/1024,1-(y+1+v*(t-2))/1024);
+    }
+  }
+  function wall(a,b,lo,hi,art){
+    face(at(a,hi),at(b,hi),at(b,lo),at(a,lo),art);
+  }
+  function panel(x,y,d,w,t,art,angle=h){
+    const o=p(x,d);
+    wall(Drive.place(o,angle,0,-w/2),Drive.place(o,angle,0,w/2),y-t/2,y+t/2,art);
+  }
+  // Recessed residential floors and the retail podium, with a continuous
+  // second-storey ribbon of glass around the two front radii.
+  const roof=7.31;
+  const corners=ring.map(([x,z])=>({x,z}));
+  function clad(a,b,lo,hi){
+    const n=Math.ceil(Math.hypot(b.x-a.x,b.z-a.z)/4.5);
+    const q=i=>({x:a.x+(b.x-a.x)*i/n,z:a.z+(b.z-a.z)*i/n});
+    const width=Math.hypot(b.x-a.x,b.z-a.z)/n;
+    for(let i=0;i<n;i++)wall(q(i),q(i+1),lo,hi,[tile[0],tile[1],width*82,tile[3]]);
+  }
+  function shell(points,lo,hi){
+    const path=points.map(({x,z})=>new T.Vector2(x,z));
+    for(const [i,j,k] of T.ShapeUtils.triangulateShape(path,[])){
+      const a=at(points[i],hi),b=at(points[j],hi),d=at(points[k],hi);
+      face(a,b,d,d,[18,180,6,4]);
+    }
+    points.forEach((a,i)=>clad(a,points[(i+1)%points.length],lo,hi));
+  }
+  const front=[[-1.79,-2.40],[-1.49,-1.18],[-1.29,-.72],[-.98,-.32],[-.51,-.09],[0,0],
+    [8.72,0],[9.26,-.10],[9.74,-.39],[10.17,-.88],[10.48,-1.64],[10.79,-5.78]];
+  const nose=front.map(([x,d])=>p(x,d));
+  shell([...nose,...corners.slice(6,17).reverse()],-1.65,roof);
+  shell([p(-4.95,-6.4),p(6.98,-6.4),corners[10],corners[9]],roof,H);
+  for(let i=0;i<3;i++){
+    const y=roof+1.34+i*2.74;
+    for(let x=-3.08;x<7;x+=4){
+      panel(x,y,-6.36,2.8,1.97,windowTile);
+      box(x,y,-6.31,.09,1.99,.12,metal);
+      box(x-1.84,y,-5.84,.17,2.75,1.24,0xd6bdac);
+    }
+    box(1,y-.76,-5.32,12,.91,.22,0xd3b8a1);
+    box(1,y-1.22,-5.86,12,.16,1.4,0xe1cdbc);
+    box(1,y-.28,-5.32,12,.065,.26,ink);
+    for(const x of [-4.99,7.02])for(let d=-8;d> -29;d-=4)
+      panel(x,y,d,1.64,1.55,windowTile,h-Math.sign(x)*pi/2);
+  }
+  for(let i=0;i<nose.length-1;i++){
+    const a=nose[i],b=nose[i+1],angle=Math.atan2(b.z-a.z,b.x-a.x);
+    const w=Math.hypot(b.x-a.x,b.z-a.z),cnt=Math.ceil(w/1.5);
+    const q=(x,d)=>Drive.place(a,angle,-d,x);
+    const span=(y,wid,t,d,color)=>block(q(w/2,d/2),angle,base+y,wid,t,d,color);
+    for(let j=0;j<cnt;j++){
+      const u=w*j/cnt,v=w*(j+1)/cnt;
+      wall(q(u,.036),q(v,.036),4.19,5.96,windowTile);
+      block(q(u,.066),angle,base+5.07,.067,1.78,.092,metal);
+      if(i===5&&(j===0||j===3))for(let k=0;k<5;k++)
+        block(q((u+v)/2,.057),angle,base+4.38+.345*k,v-u-.09,.267,.06,0x979e94);
+    }
+    for(const y of [4.16,5.99,7.32])span(y,w+.04,.079,.13,metal);
+    if(i!==5){
+      // One display print across the bend instead of restarting at each facet.
+      const edges=[0,81,113,143,174,207];
+      const print=i<5?[816+edges[i],162,edges[i+1]-edges[i],317]:windowTile;
+      wall(q(-.02,.035),q(w+.02,.035),.08,2.82,print);
+      if(i!==2&&i!==4)block(q(0,.06),angle,base+1.46,.08,2.82,.14,red);
+      for(const y of [.12,2.18,2.82])span(y,w+.04,.084,.15,red);
+    }
+  }
+  // Roof garden, side entrance and projecting salon lightbox.
+  for(const y of [7.46,7.94])box(4.39,y,-.18,8.85,.045,.05,ink);
+  for(let x=0;x<8.9;x+=.28)box(x,7.66,-.18,.036,.64,.038,ink);
+  const bushGeo=new T.IcosahedronGeometry(1,1);
+  const bushMat=new T.MeshLambertMaterial({flatShading:true,color:0x50702e});
+  const shrubs=new T.InstancedMesh(bushGeo,bushMat,22),dummy=new T.Object3D();
+  for(let i=0;i<22;i++){
+    const b=i<14,q=b?p(i*.59,-1.07):p(9.55+(i%4)*.54,1.64+(i%2)*.32);
+    dummy.position.set(q.x,base+(b?7.76:.72),q.z);dummy.rotation.y=i;
+    dummy.scale.set(.56,.46+.21*Math.cos(i*7),.55);dummy.updateMatrix();
+    shrubs.setMatrixAt(i,dummy.matrix);
+  }
+  root.add(shrubs);owned.push(bushGeo,bushMat,shrubs);
+  box(6.18,6.64,.112,3.48,1.17,.23,ink);
+  panel(6.18,6.64,.24,3.39,1.09,salon);
+  for(const x of [4.94,5.75,6.58,7.4]){
+    box(x,7.27,.27,.041,.05,.48,ink);box(x,7.2,.47,.15,.11,.12,ink);
+  }
+  box(-5.38,1.8,-2.42,6.9,3.69,.18,0x9c968a);
+  for(const x of [-7.55,-5.39,-3.24])panel(x,1.8,-2.315,2.01,3.43,windowTile);
+  for(const x of [-8.8,-6.47,-2.05])box(x,1.81,-2.23,.37,3.72,.42,0xd9cabd);
+  box(-5.39,4.69,-2.26,6.77,1.95,.48,0xe1d5c6);
+  panel(-4.54,4.68,-2,3.52,1.7,salon);
+  for(const y of [6.45,6.96])box(-1.08,y,.08,.09,.069,.96,ink);
+  // Round double-sided sign over the curved west end.
+  const disc=new T.CylinderGeometry(.58,.58,.16,32);
+  disc.rotateX(pi/2);
+  const discMat=new T.MeshBasicMaterial({color:0xb63839});
+  const sideAngle=h+pi/2;
+  env.add(new T.Mesh(disc,discMat),p(-1.08,.72),base+6.74,sideAngle);
+  owned.push(disc,discMat);
+  env.plaque(p(-1.172,.72),sideAngle,base+6.74,.85,.53,'55','#b63839','#fffdf1');
+  env.plaque(p(-.988,.72),sideAngle-pi,base+6.74,.85,.53,'55','#b63839','#fffdf1');
+
+  // Shop front, with the sign on the right, wrapping toward the side door.
+  panel(1.42,1.46,.04,2.84,2.75,produce);
+  panel(5.81,1.46,.041,5.84,2.75,doors);
+  panel(3.7,2.49,.057,2.91,.6,[816,219,206,48]);
+  for(const x of [0,1.94,2.86,4.9,5.55,6.77,7.99,8.71])
+    box(x,1.46,.085,.088,2.86,.13,red);
+  for(const y of [.103,2.18,2.83])box(4.36,y,.081,8.79,.095,.151,red);
+  box(.91,3.52,.13,3.22,1.24,.32,0x8b1c54);
+  panel(.91,3.52,.302,3.16,1.19,aeon);
+  box(6.83,3.51,.17,5.15,1.3,.36,0xdedbd0);
+  const arc=[[4.25,.37],[5.32,.59],[6.88,.68],[8.49,.66],[9.41,.38]];
+  for(let i=1;i<arc.length;i++){
+    const [a,d]=arc[i-1],[b,e]=arc[i];
+    const u=(a-4.25)/5.16,v=(b-4.25)/5.16;
+    const A=p(a,d),B=p(b,e);
+    wall(A,B,2.868,4.15,[u*fascia[2],0,(v-u)*fascia[2]+2,fascia[3]]);
+    for(const y of [2.868,4.15])face(at(A,y),at(B,y),at(p(b,.31),y),at(p(a,.31),y),[9,4,8,8]);
+  }
+  for(const x of [4.51,8.72])box(x,2.78,.44,.078,.44,.1,metal);
+  // Fabric canopy: inclined top, rolled white edging and green valance.
+  face(at(p(4.61,.18),2.97),at(p(8.69,.18),2.97),
+    at(p(8.69,1.46),2.68),at(p(4.61,1.46),2.68),fabric);
+  for(const [y,col] of [[2.655,0x075138],[2.585,0xf9fae9],[2.515,0x118360]])
+    box(6.65,y,1.46,4.12,.075,.08,col);
+  // Condensers on short steel legs next to the shopping carts.
+  for(const [x,n] of [[2.64,2],[3.87,1]]){
+    const t=.72*n+.37;
+    for(const u of [x-.43,x+.43]){
+      for(const d of [.22,.72])box(u,.21,d,.058,.46,.053,metal);
+      box(u,.31,.48,.058,.07,.61,metal);
+    }
+    box(x,.37,.48,1.16,.08,.69,ink);
+    box(x,.41+t/2,.48,1.11,t,.63,0xe8e3d7);
+    for(let j=0;j<n;j++)panel(x-.083,.938+.746*j,.811,.85,.668,grille);
+    panel(x-.567,.41+t/2,.48,.48,t-.19,grille,sideAngle);
+  }
+  for(let j=0;j<5;j++){
+    const x=4.55+j*.16;
+    for(const d of [.76,1.19]){
+      box(x,.55,d,.026,.8,.031,metal);
+      box(x,.113,d,.092,.117,.075,ink);
+      for(const y of [.211,.593,.831])box(x+.28,y,d,.61,.029,.03,metal);
+    }
+    box(x,.964,.98,.049,.045,.49,ink);
+    box(x+.61,.71,.98,.03,.239,.46,metal);
+  }
+  for(let i=0;i<5;i++){
+    const x=1.6+i*2.2;
+    const edge=u=>Math.min(2.48,1.13+.22*u);
+    face(at(p(x-1.1,-.1),0),at(p(x+1.1,-.1),0),at(p(x+1.1,edge(x+1.1)),0),at(p(x-1.1,edge(x-1.1)),0),apron);
+    wall(p(x-1.1,edge(x-1.1)),p(x+1.1,edge(x+1.1)),-.45,0,[0,810,380,46]);
+  }
+  // Small baked contact shadows stay local to the shop, even on mobile.
+  const shadows=[];
+  for(const [x,d,w,t] of [[3.25,.5,2.64,.95],[5,.93,1.72,.73],[10.36,1.71,2.73,1.37],[6.66,.35,4.3,.68]]){
+    for(const [u,v] of [[-1,-1],[1,-1],[1,1],[-1,-1],[1,1],[-1,1]]){
+      const q=p(x+w*u/2,d+t*v/2);shadows.push(q.x,base+.007,q.z);
+    }
+  }
+  const flat=new T.BufferGeometry();
+  flat.setAttribute('position',new T.Float32BufferAttribute(shadows,3));
+  const shade=new T.MeshBasicMaterial({side:T.DoubleSide,color:0x272129,transparent:true,opacity:.28,depthWrite:false});
+  root.add(new T.Mesh(flat,shade));owned.push(flat,shade);
+  box(10.33,.13,1.78,2.38,.64,1.05,0xbcb3a8);
+  for(const x of [9.2,11.49]){
+    pole(p(x,2.43),.86,.032,0xefbb2f,base);
+    pole(p(x,2.43),.081,.129,ink,base);
+  }
+  for(const x of [10.47,12.17])pole(p(x,-.8),5.89,.066,metal,base-.51);
+  box(11.32,3.23,-.68,1.79,4.34,.18,ink);
+  panel(11.32,3.23,-.573,1.76,4.3,directory);
+  // Distinctive blue workshop shutters one building before the shop.
+  const garage=c.local.blocks.find(([height,r])=>Math.abs(height-10.3)<.1&&
+    r.some(([x,z])=>Math.abs(x-345)<.1&&Math.abs(z-446.1)<.1));
+  if(garage){
+    const a={x:336.4,z:442.2},angle=Math.atan2(3.9,8.6);
+    const q=(x,d)=>Drive.place(a,angle,-d,x);
+    for(let i=0;i<3;i++){
+      const u=.2+i*3;
+      wall(q(u,.105),q(u+2.93,.105),-.41,3.52,shutter);
+      block(q(u,.105),angle,base+1.6,.096,3.91,.168,0x253d54);
+    }
+    block(q(4.68,.23),angle,base+3.68,9.37,.45,.58,0x1e3651);
+  }
+  const map=new T.CanvasTexture(canvas);map.colorSpace=T.SRGBColorSpace;map.anisotropy=8;
+  const geometry=new T.BufferGeometry();
+  geometry.setAttribute('position',new T.Float32BufferAttribute(pos,3));
+  geometry.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
+  const material=new T.MeshBasicMaterial({map,side:T.DoubleSide});
+  const mesh=new T.Mesh(geometry,material);mesh.name='まいばすけっと二子玉川店';
+  root.add(mesh);owned.push(map,geometry,material);
+}
+
+;
 /* サン玉川ビル（玉川3-6-5）. The front follows 多摩堤通り, not the
    perpendicular side street. The OSM shop point is inside this PLATEAU ring. */
 function addSeven(env,c,hidden){
@@ -3844,6 +4190,7 @@ function makeStreets(env,c){
    if(ring.some(([x,z])=>Math.abs(x-3453.9)<.2&&Math.abs(z+690.9)<.2))hidden.add(ring);
  }
  if(route){
+   addBasket(env,c,hidden);
    addSeven(env,c,hidden);
    addPachinko(env,c,hidden);
    finishBatch();
@@ -3928,9 +4275,9 @@ function makeStreets(env,c){
       prev=q;
     }
  }
- function wire(p,s0,s1,r){
+ function wire(p,s0,s1,r,spans=[]){
    let last;
-   for(let s=s0;s<s1;s+=28){
+   for(let s=s0,i=0;s<s1;s+=spans[i++]??28){
     const q=p.sample(s,typeof r==='function'?r(s):r);
     const a=height(q);pole(q,9.3,.12,0x797f81,a);block(q,q.h,a+8.4,1.8,.1,.15,0x686a66);
     if(last)for(const x of [-.7,-.1,.55]){
@@ -4422,7 +4769,8 @@ function makeStreets(env,c){
       // Paved shop frontages and overhead power lines as the station
       // approaches. Keep the storefronts on the left side of the route.
       ribbon(m,L.town-142,L.town-2,s=>left(s)-5.2,s=>left(s)-.1,0xaaa99e,.053,1.25);
-      wire(m,L.town-120,L.town-22,s=>left(s)-.75);
+      // Clear both shop entrances without moving the poles by the junction.
+      wire(m,L.town-133,L.town-22,s=>left(s)-.75,[34.5,34.5]);
       barrier(m,L.town-149,L.town-44,s=>right(s)+.27,0xdfe2df,.75,3.5);
       wire(m,L.turn+18,L.tama-233,s=>left(s)-.78);
       for(let s=L.town+107;s<L.turn-25;s+=12){
@@ -4557,8 +4905,8 @@ const localCredits = `
 <p><b>信号と横断歩道</b>　信号交差点の位置、停止線、横断歩道の公開座標を道路に合わせて補正しました。信号機の支柱、灯器や標識の設置位置、矢印信号と点灯時間は現地と異なります。赤と青の配分は練習用です。およそ3分の2は青で通過でき、「最初から」で赤になる場所が変わります。</p>
 <p><b>速度</b>　多摩堤通りは40、まむし坂は30、多摩美大前から駒沢方面は40、環八と国道246号の本線は60、目黒通りは50、等々力不動前を通過した先は40km/hに設定しました。校内の20、環八・陸橋の側道の30、瀬田から国道246号本線に合流するまでの側道の50は現地の規制を確認できていないため「仮設定」と表示します。切替位置は概算です。警告と採点には、練習用に10km/hの許容幅を設けています。たとえば40km/hの区間では、50km/hを超えたときに警告します。この設定は実際の制限速度には適用されません。</p>
 <p>距離・勾配・建物の外観は概略です。歩行者と周囲の車の動きは練習用の想定です。車同士の衝突判定はありません。</p>
-<p>二子玉川交差点手前の<a href="https://www.google.com/maps/@?api=1&amp;map_action=pano&amp;viewpoint=35.6123632,139.6259611&amp;heading=5&amp;pitch=10&amp;fov=95" target="_blank" rel="noopener">セブン‐イレブン二子玉川駅前店と魚民</a>、角の<a href="https://www.google.com/maps/@?api=1&amp;map_action=pano&amp;viewpoint=35.6121086,139.6267686&amp;heading=318&amp;pitch=13&amp;fov=80" target="_blank" rel="noopener">ゴールド二子玉川店</a>は、道路から見える外観を簡略化して作成しました。</p>
-<p>Cは用賀一丁目の手前で中央車線へ移り、高架下で左側の駐車車両を避ける練習です。駐車台数と位置は練習用の想定です。S5は二子玉川駅前、S6は用賀一丁目の先の中央車線から始まります。</p>
+<p>二子玉川交差点手前の<a href="https://www.mybasket.co.jp/shop/detail/71898.html" target="_blank" rel="noopener">まいばすけっと二子玉川店</a>（<a href="https://www.google.com/maps/@?api=1&amp;map_action=pano&amp;viewpoint=35.6126415,139.625293&amp;heading=349&amp;pitch=10&amp;fov=100" target="_blank" rel="noopener">外観参考</a>）、<a href="https://www.google.com/maps/@?api=1&amp;map_action=pano&amp;viewpoint=35.6123632,139.6259611&amp;heading=5&amp;pitch=10&amp;fov=95" target="_blank" rel="noopener">セブン‐イレブン二子玉川駅前店と魚民</a>、角の<a href="https://www.google.com/maps/@?api=1&amp;map_action=pano&amp;viewpoint=35.6121086,139.6267686&amp;heading=318&amp;pitch=13&amp;fov=80" target="_blank" rel="noopener">ゴールド二子玉川店</a>は、道路から見える外観を簡略化して作成しました。</p>
+<p>Cは用賀一丁目の手前で中央車線へ移り、高架下で左側の駐車車両を避ける練習です。駐車台数と位置は練習用の想定です。S5はまいばすけっと二子玉川店の手前、S6は用賀一丁目の先の中央車線から始まります。</p>
 <p>Aの目印は<a href="https://www.komeda.co.jp/shop/detail.html?id=964" target="_blank" rel="noopener">コメダ珈琲店 駒沢公園店</a>です。店舗や看板の外観は簡略化しています。Cは多摩美大前で左折し、<a href="https://www.keishicho.metro.tokyo.lg.jp/about_mpd/jokyo_tokei/tokei_jokyo/ryo.files/02_kousatenkubu.pdf#page=157" target="_blank" rel="noopener">瀬田交差点</a>で国道246号の渋谷方面へ右折する想定です。検定での進行方向は未確認です。</p>
 <h3>地図で見る</h3>
 <p><a href="https://www.openstreetmap.org/#map=18/35.61680/139.62130" target="_blank" rel="noopener">二子玉川校北側</a>　<a href="https://www.openstreetmap.org/#map=18/35.61488/139.63687" target="_blank" rel="noopener">多摩美大前</a>　<a href="https://www.openstreetmap.org/#map=18/35.60817/139.64896" target="_blank" rel="noopener">等々力陸橋</a></p>
@@ -5064,7 +5412,7 @@ function makeWorld(canvas) {
   const routeNote='Cは環八通りから瀬田交差点で右折し、国道246号を渋谷方面へ進む仮コースです。実際の検定での経由地や方向は未確認です。';
   let returnRoute=routes[0].id;
   const sectionsByKey=new Map([
-    ['station',{mark:'S5',route:'A',name:'二子玉川駅前',from:'二子玉川交差点手前',desc:'セブン‐イレブン → GOLDの角 → 二子玉川駅の高架下',tag:'約180 m'}],
+    ['station',{mark:'S5',route:'A',name:'二子玉川駅前',from:'まいばすけっと二子玉川店の手前',desc:'まいばすけっと → セブン → GOLDの角 → 駅の高架下',tag:'約240 m'}],
     ['246',{mark:'S6',route:'C',name:'国道246号の高架下',from:'用賀一丁目の先',desc:'中央車線からスタート → 駐車車両の横を通って桜新町方面へ',tag:'約710 m'}]
   ]);
   const modesInfo={assist:'ハンドルは自動です。アクセルとブレーキ、左右確認、合図を練習します。',manual:'矢印キーの左右か、ハンドルをドラッグして自分で操舵します。',demo:'確認・合図・停止のタイミングを見学します。再生速度を変えられます。'};
@@ -5253,7 +5601,9 @@ function makeWorld(canvas) {
         const parked=s.course.parked.find(p=>p.at>s.s-4);
         if(parked&&parked.at-s.s<42)return ['中央車線を直進。左に駐車車両があります。','ドアの開閉や車の陰から出てくる人に注意しましょう。'];
       }
-      if(e.name==='二子玉川'&&d>42&&d<120)
+      if(e.name==='二子玉川'&&d>112&&d<157)
+        return ['多摩堤通りを直進。','左手のまいばすけっとを過ぎて、二子玉川交差点へ進みます。'];
+      if(e.name==='二子玉川'&&d>42&&d<=112)
         return ['二子玉川交差点を直進。','左手にセブン‐イレブン、その先の角にGOLDがあります。'];
       if(e.sidewalk){
         if(s.stopped&&s.cross<1)return ['歩道を横切る前に待ちましょう。','歩行者が通り過ぎ、左右の安全を確認できたら発進します。'];
